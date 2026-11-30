@@ -193,8 +193,8 @@ namespace coplanar_checks
             generation.lowerTransitionNormalOffset = lowerMode != 0;
             generation.upperTransitionFollowSprayDistance = upperMode == 1;
             generation.lowerTransitionFollowSprayDistance = lowerMode == 1;
-            generation.upperTransitionSprayDistance = 4.0;
-            generation.lowerTransitionSprayDistance = 6.0;
+            generation.upperTransitionSprayDistance = 4.0 * offsetSign;
+            generation.lowerTransitionSprayDistance = 6.0 * offsetSign;
             generation.upperTransitionOppositeOffset = offsetUpper;
             generation.lowerTransitionOppositeOffset = offsetLower;
             generation.upperTransitionSmoothPose = smoothUpper;
@@ -227,7 +227,8 @@ namespace coplanar_checks
                             (front ? -generation.z1Offset : generation.z2Offset) * otherFrame.col(0);
                     }
                     const int mode = front ? upperMode : lowerMode;
-                    expectedDistance = mode == 0 ? 0.0 : (mode == 1 ? generation.offsetDistance : (front ? 4.0 : 6.0));
+                    expectedDistance = mode == 0 ? 0.0 : (mode == 1 ? generation.offsetDistance :
+                        offsetSign * (front ? 4.0 : 6.0));
                     const Eigen::Matrix3d canonical = expectedRotation * mapping.transpose();
                     expectedPosition -= expectedDistance * canonical.col(2);
                 }
