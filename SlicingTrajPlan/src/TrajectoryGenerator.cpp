@@ -928,7 +928,8 @@ namespace ModelTrajPlan
             for(const TrajectoryPoint& point : trajectoryPoints) {
                 boundaryPoses[{ point.trajectory_index, point.layer_index }] = point.pose;
             }
-            for(TrajectoryPoint& point : trajectoryPoints) {
+            for(std::size_t idx = 0; idx < trajectoryPoints.size(); ++idx) {
+                TrajectoryPoint& point = trajectoryPoints[idx];
                 if(point.trajectory_index < 0 ||
                     point.trajectory_index >= static_cast<int>(sampledPoints.size())) {
                     continue;
@@ -940,21 +941,25 @@ namespace ModelTrajPlan
                 int sourceLayer = -1;
                 int anchorLayer = -1;
                 double signedOffset = 0.0;
-                bool smooth = false;
+                TransitionPoseMode poseMode = TransitionPoseMode::Default;
                 bool oppositeOffset = false;
                 int offsetSourceLayer = -1;
                 if(trajParams.z1Offset != 0.0 && point.layer_index == 0) {
-                    smooth = frontIsLower ? trajParams.lowerTransitionSmoothPose : trajParams.upperTransitionSmoothPose;
+                    poseMode = frontIsLower
+                        ? trajParams.effectiveLowerTransitionPoseMode()
+                        : trajParams.effectiveUpperTransitionPoseMode();
                     oppositeOffset = frontIsLower ? trajParams.lowerTransitionOppositeOffset : trajParams.upperTransitionOppositeOffset;
                     offsetSourceLayer = backBoundary;
-                    sourceLayer = smooth ? backBoundary : frontBoundary;
+                    sourceLayer = (poseMode == TransitionPoseMode::OppositeBoundary) ? backBoundary : frontBoundary;
                     anchorLayer = frontBoundary;
                     signedOffset = -trajParams.z1Offset;
                 } else if(trajParams.z2Offset != 0.0 && point.layer_index == layerCount - 1) {
-                    smooth = frontIsLower ? trajParams.upperTransitionSmoothPose : trajParams.lowerTransitionSmoothPose;
+                    poseMode = frontIsLower
+                        ? trajParams.effectiveUpperTransitionPoseMode()
+                        : trajParams.effectiveLowerTransitionPoseMode();
                     oppositeOffset = frontIsLower ? trajParams.upperTransitionOppositeOffset : trajParams.lowerTransitionOppositeOffset;
                     offsetSourceLayer = frontBoundary;
-                    sourceLayer = smooth ? frontBoundary : backBoundary;
+                    sourceLayer = (poseMode == TransitionPoseMode::OppositeBoundary) ? frontBoundary : backBoundary;
                     anchorLayer = backBoundary;
                     signedOffset = trajParams.z2Offset;
                 }
@@ -965,7 +970,30 @@ namespace ModelTrajPlan
                 const auto anchor = boundaryPoses.find({ point.trajectory_index, anchorLayer });
                 const auto offsetSource = boundaryPoses.find({ point.trajectory_index, offsetSourceLayer });
                 if(anchor == boundaryPoses.end() || offsetSource == boundaryPoses.end()) return false;
-                const Eigen::Matrix3d rotation = source->second.block<3, 3>(0, 0);
+                Eigen::Matrix3d rotation = source->second.block<3, 3>(0, 0);
+                if(poseMode == TransitionPoseMode::SmoothSlerp) {
+                    std::size_t prevIdx = idx;
+                    while(prevIdx > 0 && trajectoryPoints[prevIdx - 1].point_type == 2) {
+                        --prevIdx;
+                    }
+                    std::size_t nextIdx = idx;
+                    while(nextIdx + 1 < trajectoryPoints.size() && trajectoryPoints[nextIdx + 1].point_type == 2) {
+                        ++nextIdx;
+                    }
+                    if(prevIdx > 0 && nextIdx + 1 < trajectoryPoints.size()) {
+                        const auto& prevBoundary = trajectoryPoints[prevIdx - 1];
+                        const auto& nextBoundary = trajectoryPoints[nextIdx + 1];
+                        const auto prevIt = boundaryPoses.find({ prevBoundary.trajectory_index, prevBoundary.layer_index });
+                        const auto nextIt = boundaryPoses.find({ nextBoundary.trajectory_index, nextBoundary.layer_index });
+                        if(prevIt != boundaryPoses.end() && nextIt != boundaryPoses.end()) {
+                            const double alpha = static_cast<double>(idx - prevIdx + 1) /
+                                static_cast<double>(nextIdx - prevIdx + 2);
+                            const Eigen::Quaterniond qPrev(prevIt->second.block<3, 3>(0, 0));
+                            const Eigen::Quaterniond qNext(nextIt->second.block<3, 3>(0, 0));
+                            rotation = qPrev.normalized().slerp(alpha, qNext.normalized()).normalized().toRotationMatrix();
+                        }
+                    }
+                }
                 // Start from the un-offset geometry, not a position that already
                 // includes the global spray distance. Apply the final normal once.
                 const auto& column = sampledPoints[static_cast<std::size_t>(point.trajectory_index)];

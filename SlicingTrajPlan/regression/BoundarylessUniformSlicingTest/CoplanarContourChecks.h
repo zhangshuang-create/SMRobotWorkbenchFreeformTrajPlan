@@ -240,6 +240,26 @@ namespace coplanar_checks
         }
         }
         generation.z1Offset = 5.0; generation.z2Offset = 7.0; generation.forwardAxis = 0;
+        generation.setUpperTransitionPoseMode(static_cast<int>(TransitionPoseMode::SmoothSlerp));
+        generation.setLowerTransitionPoseMode(static_cast<int>(TransitionPoseMode::SmoothSlerp));
+        require(generator.generateMATLABTrajectory(ends.internalBoundaries[0], ends.internalBoundaries[1],
+            result, generation, &model, output, groups, boundaries, slicing, trajectories),
+            "SLERP smooth transition generation failed.");
+        for(std::size_t i = 1; i + 2 < output.size(); ++i) {
+            if(output[i - 1].point_type == 1 && output[i].point_type == 2 &&
+               output[i + 1].point_type == 2 && output[i + 2].point_type == 1) {
+                const Eigen::Quaterniond q0(output[i - 1].pose.block<3, 3>(0, 0));
+                const Eigen::Quaterniond q1(output[i].pose.block<3, 3>(0, 0));
+                const Eigen::Quaterniond q2(output[i + 1].pose.block<3, 3>(0, 0));
+                const Eigen::Quaterniond q3(output[i + 2].pose.block<3, 3>(0, 0));
+                const Eigen::Quaterniond exp1 = q0.normalized().slerp(1.0 / 3.0, q3.normalized()).normalized();
+                const Eigen::Quaterniond exp2 = q0.normalized().slerp(2.0 / 3.0, q3.normalized()).normalized();
+                require(q1.angularDistance(exp1) < 1e-6 && q2.angularDistance(exp2) < 1e-6,
+                    "SmoothSlerp transition poses did not interpolate 1/3 and 2/3 between boundaries.");
+            }
+        }
+        generation.setUpperTransitionPoseMode(static_cast<int>(TransitionPoseMode::Default));
+        generation.setLowerTransitionPoseMode(static_cast<int>(TransitionPoseMode::Default));
         require(generator.generateMATLABTrajectory(ends.internalBoundaries[0], ends.internalBoundaries[1],
             result, generation, &model, output, groups, boundaries, slicing, trajectories),
             "Smooth transition preview setup failed.");

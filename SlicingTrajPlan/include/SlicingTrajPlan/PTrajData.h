@@ -28,6 +28,12 @@ namespace ModelTrajPlan
 
 
 
+    enum class TransitionPoseMode : int {
+        Default = 0,           // 默认姿态：跟随本端边界姿态
+        OppositeBoundary = 1,  // 对端边界姿态：采用同一条轨迹对端边界完整姿态
+        SmoothSlerp = 2        // 平滑姿态：相邻两趟真实边界点之间四元数 SLERP 均匀分配
+    };
+
     // 銆愰噸鏋勬柊澧炪€戣建杩圭敓鎴愬弬鏁扮粨鏋?- 浠嶴licingParams鍒嗙鍑烘潵鐨勫亸绉诲弬鏁?
     struct TrajectoryGenerationParams {
         int normalAxis = 4;
@@ -43,8 +49,35 @@ namespace ModelTrajPlan
         // Sign for mode 2: +1 points from lower to upper boundary.
         int boundaryNormalDirectionSign = 1;
         bool previewFirstPoint = false;
+        // Legacy boolean flags (true => OppositeBoundary, false => Default) kept for compatibility.
         bool upperTransitionSmoothPose = false;
         bool lowerTransitionSmoothPose = false;
+        // -1 falls back to legacy boolean above; otherwise 0=Default, 1=OppositeBoundary, 2=SmoothSlerp.
+        int upperTransitionPoseMode = -1;
+        int lowerTransitionPoseMode = -1;
+
+        TransitionPoseMode effectiveUpperTransitionPoseMode() const {
+            if (upperTransitionPoseMode >= 0 && upperTransitionPoseMode <= 2) {
+                return static_cast<TransitionPoseMode>(upperTransitionPoseMode);
+            }
+            return upperTransitionSmoothPose ? TransitionPoseMode::OppositeBoundary : TransitionPoseMode::Default;
+        }
+        TransitionPoseMode effectiveLowerTransitionPoseMode() const {
+            if (lowerTransitionPoseMode >= 0 && lowerTransitionPoseMode <= 2) {
+                return static_cast<TransitionPoseMode>(lowerTransitionPoseMode);
+            }
+            return lowerTransitionSmoothPose ? TransitionPoseMode::OppositeBoundary : TransitionPoseMode::Default;
+        }
+        void setUpperTransitionPoseMode(int mode) {
+            const int clamped = mode < 0 ? 0 : (mode > 2 ? 2 : mode);
+            upperTransitionPoseMode = clamped;
+            upperTransitionSmoothPose = (clamped == static_cast<int>(TransitionPoseMode::OppositeBoundary));
+        }
+        void setLowerTransitionPoseMode(int mode) {
+            const int clamped = mode < 0 ? 0 : (mode > 2 ? 2 : mode);
+            lowerTransitionPoseMode = clamped;
+            lowerTransitionSmoothPose = (clamped == static_cast<int>(TransitionPoseMode::OppositeBoundary));
+        }
         // Direction selection is independent of transition-point orientation.
         bool upperTransitionOppositeOffset = false;
         bool lowerTransitionOppositeOffset = false;

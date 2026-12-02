@@ -105,5 +105,47 @@ int main()
         if (!plan.deleteCuttingPlane(document, int(document.slicingData_.cuttingPlanes_.size()) - 1)) return 11;
     if (document.slicingData_.lastSelectedLayerIndex != -1 || document.processingState_.isSlicingCompleted ||
         !document.slicingData_.currentSliceResult_.internalBoundaries.empty()) return 12;
+
+    ModelTrajPlan::GeneralData regeneration;
+    regeneration.modelDataManager_.mainModelData_ = model.mainModelData_;
+    regeneration.processingState_.isSTLProcessed = true;
+    auto& slicing = regeneration.slicingData_;
+    slicing.managedParams_.maxSliceCount = 3;
+    slicing.managedParams_.trajectorySpacing = 1.0;
+    if (!plan.generateCuttingPlanes(regeneration)) return 13;
+    slicing.cuttingPlanes_[1].rotation_x = 12.0;
+    if (!plan.updateSingleCuttingPlaneSize(regeneration, 1)) return 14;
+
+    auto& path = regeneration.trajData_;
+    if (!plan.generateMATLABTrajectory(regeneration, 0, 0.0, 0.0, 1.0) ||
+        !plan.connectTrajectoryPoints(regeneration) ||
+        !regeneration.processingState_.isTrajectoryConnected) return 15;
+    const int originalPassCount = path.groupInfo_.numTrajectories;
+    plan.clearTrajectoryData(regeneration);
+    if (!path.trajectoryPoints_.empty() || !path.sampledBoundaryPoints_.empty() ||
+        !path.connectionData_.connectedTrajectory_.empty() || !path.connectionData_.connectionSegments_.empty() ||
+        path.connectionData_.isConnected_ || regeneration.processingState_.isTrajectoryGenerated ||
+        regeneration.processingState_.isTrajectoryConnected) return 16;
+
+    slicing.managedParams_.trajectorySpacing = 2.0;
+    if (!plan.generateMATLABTrajectory(regeneration, 0, 0.0, 0.0, 1.0) ||
+        path.groupInfo_.numTrajectories <= 0 || path.groupInfo_.numTrajectories >= originalPassCount ||
+        path.connectionData_.isConnected_ || slicing.cuttingPlanes_.size() != 3 ||
+        slicing.cuttingPlanes_[1].rotation_x != 12.0) {
+        std::cerr << "Trajectory regeneration did not sample the edited slices with the current spacing.\n";
+        return 17;
+    }
+    if (!plan.connectTrajectoryPoints(regeneration)) return 18;
+    const auto segmentCount = path.connectionData_.connectionSegments_.size();
+    if (!plan.connectTrajectoryPoints(regeneration) || segmentCount == 0 ||
+        path.connectionData_.connectionSegments_.size() != segmentCount) return 19;
+
+    plan.clearCuttingPlanes(regeneration);
+    if (!slicing.currentSliceResult_.internalBoundaries.empty() ||
+        !slicing.managedParams_.customZPositions.empty() || slicing.lastSelectedLayerIndex != -1 ||
+        !path.trajectoryPoints_.empty() || path.connectionData_.isConnected_) return 20;
+    slicing.managedParams_.maxSliceCount = 4;
+    if (!plan.generateCuttingPlanes(regeneration) || slicing.cuttingPlanes_.size() != 4 ||
+        slicing.cuttingPlanes_[1].rotation_x != 0.0) return 21;
     return 0;
 }

@@ -73,6 +73,8 @@ namespace ModelTrajPlan
 
         // === Slicing data management ===
         void clearCuttingPlanes(GeneralData& generalData) override;  // Clear all slicing data
+        void clearTrajectoryData(GeneralData& generalData);
+        static void clearConnectionData(GeneralData& generalData);
 
         // [Addition] Update size of a single cutting plane (compute transformed intersection bounding box * 1.2)
         bool updateSingleCuttingPlaneSize(GeneralData& generalData, int layerIndex) override;

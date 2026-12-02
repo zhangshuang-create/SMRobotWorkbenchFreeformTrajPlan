@@ -370,38 +370,44 @@ namespace ModelTrajPlan
 
     void BurTrajPlan::clearCuttingPlanes(GeneralData& generalData)
     {
-        // [ALGORITHM] Clear cutting planes while preserving STL and boundary feature state
-        // Input: generalData.processingState_ - current processing stage state
-        // Output: generalData.slicingData_.cuttingPlanes_ - cleared
-        //         generalData.processingState_.isSlicingCompleted - reset to false
+        auto& slicing = generalData.slicingData_;
+        slicing.cuttingPlanes_.clear();
+        slicing.slicingLocations_.clear();
+        slicing.sliceLines_.clear();
+        slicing.currentSliceResult_ = {};
+        slicing.managedParams_.customZPositions.clear();
+        slicing.lastSelectedLayerIndex = -1;
+        slicing.slicingisupdata = false;
+        slicing.minZLevel_ = slicing.maxZLevel_ = 0.0;
+        generalData.processingState_.isSlicingCompleted = false;
+        clearTrajectoryData(generalData);
+    }
 
-        // Temporarily store stage flags that need to be preserved
-        bool savedSTLProcessed = generalData.processingState_.isSTLProcessed;
-        bool savedBoundaryDetected = generalData.processingState_.isBoundaryDetected;
-
-        // Clear slicing and generated trajectory data
-        generalData.slicingData_.cuttingPlanes_.clear();
-        generalData.slicingData_.slicingLocations_.clear();
-        generalData.slicingData_.sliceLines_.clear();            // Clear slicing boundary lines
-        generalData.trajData_.trajectoryPoints_.clear();
-        generalData.trajData_.sampledBoundaryPoints_.clear();    // Clear sampled boundary points
-        
-        // A new slice set invalidates the connected cross-layer path as well. Leaving
-        // this cache populated makes a second confirmation display/export the
-        // previous trajectory even though its cutting planes were replaced.
-        generalData.trajData_.connectionData_.connectedTrajectory_.clear();
-        generalData.trajData_.connectionData_.connectionSegments_.clear();
-        generalData.trajData_.connectionData_.isConnected_ = false;
+    void BurTrajPlan::clearTrajectoryData(GeneralData& generalData)
+    {
+        auto& trajectories = generalData.trajData_;
+        trajectories.trajectoryPoints_.clear();
+        trajectories.trajectoryPointsbf_.clear();
+        trajectories.trajectoryPointsaf_.clear();
+        trajectories.sampledBoundaryPoints_.clear();
+        trajectories.groupInfo_ = {};
+        clearConnectionData(generalData);
 
         if (boundaryDetector_) {
             boundaryDetector_->clearOffsetBoundaries(generalData.boundaryData_);
         }
-
-        // Restore model and boundary states, only reset slicing and subsequent states
-        generalData.processingState_.isSTLProcessed = savedSTLProcessed;
-        generalData.processingState_.isBoundaryDetected = savedBoundaryDetected;
-        generalData.processingState_.isSlicingCompleted = false;
         generalData.processingState_.isTrajectoryGenerated = false;
+        if (generalData.currentState_ == DataState::TrajectoryGenerated) {
+            generalData.currentState_ = DataState::EdgeExtracted;
+        }
+    }
+
+    void BurTrajPlan::clearConnectionData(GeneralData& generalData)
+    {
+        auto& connection = generalData.trajData_.connectionData_;
+        connection.connectedTrajectory_.clear();
+        connection.connectionSegments_.clear();
+        connection.isConnected_ = false;
         generalData.processingState_.isTrajectoryConnected = false;
     }
 
@@ -440,18 +446,7 @@ namespace ModelTrajPlan
             slicing.maxZLevel_ = std::max(slicing.maxZLevel_, z);
         }
         slicing.slicingisupdata = false; // Remaining contours already reflect their transforms.
-        auto& trajectories = generalData.trajData_;
-        trajectories.trajectoryPoints_.clear();
-        trajectories.trajectoryPointsbf_.clear();
-        trajectories.trajectoryPointsaf_.clear();
-        trajectories.sampledBoundaryPoints_.clear();
-        trajectories.connectionData_ = {};
-        trajectories.groupInfo_ = {};
-        generalData.boundaryData_.boundaryLines_.clear();
-        generalData.boundaryData_.lowerBoundaryOffset_.points.clear();
-        generalData.boundaryData_.upperBoundaryOffset_.points.clear();
-        generalData.processingState_.isTrajectoryGenerated = false;
-        generalData.processingState_.isTrajectoryConnected = false;
+        clearTrajectoryData(generalData);
         generalData.processingState_.isSlicingCompleted = !slicing.cuttingPlanes_.empty();
         generalData.currentState_ = DataState::EdgeExtracted;
         return true;
@@ -530,9 +525,7 @@ namespace ModelTrajPlan
         // can be rebuilt from the new points below instead of rendering stale
         // connectors over the new trajectory.
         const bool rebuildBowPath = generalData.trajData_.connectionData_.isConnected_;
-        generalData.trajData_.connectionData_.connectedTrajectory_.clear();
-        generalData.trajData_.connectionData_.connectionSegments_.clear();
-        generalData.trajData_.connectionData_.isConnected_ = false;
+        clearConnectionData(generalData);
 
         if (generalData.slicingData_.slicingisupdata)
         {
@@ -608,9 +601,10 @@ namespace ModelTrajPlan
             // Prepare upper/lower boundaries and slicing intersection segments
             const BoundaryLine& upperBoundary = generalData.boundaryData_.upperBoundary_;
             const BoundaryLine& lowerBoundary = generalData.boundaryData_.lowerBoundary_;
-            // Count can be edited after slicing. Z pitch remains the value
-            // used to build the existing planes, but column count is current.
-            generalData.slicingData_.currentSliceResult_.usedParams.numTrajectories = size_n;
+            // Contour sampling uses the current count and spacing on the existing planes.
+            auto& usedParams = generalData.slicingData_.currentSliceResult_.usedParams;
+            usedParams.numTrajectories = size_n;
+            usedParams.trajectorySpacing = generalData.slicingData_.managedParams_.trajectorySpacing;
             const SliceResult& sliceResult = generalData.slicingData_.currentSliceResult_;
 
             if (sliceResult.internalBoundaries.empty()) {
@@ -653,6 +647,7 @@ namespace ModelTrajPlan
                         generalData.trajData_)) {
                     return false;
                 }
+                generalData.processingState_.isTrajectoryConnected = true;
             }
 
             // 6. Update state flags
@@ -708,6 +703,7 @@ namespace ModelTrajPlan
     bool BurTrajPlan::connectTrajectoryPoints(GeneralData& generalData, ConnectionStrategy strategy)
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        clearConnectionData(generalData);
 
         if (!trajectoryConnector_) {
             return false;
@@ -716,11 +712,6 @@ namespace ModelTrajPlan
         if (generalData.trajData_.trajectoryPoints_.empty()) {
             return false;
         }
-
-        // Clear old connection data first to avoid accumulation and pollution
-        generalData.trajData_.connectionData_.connectedTrajectory_.clear();
-        generalData.trajData_.connectionData_.connectionSegments_.clear();
-        generalData.trajData_.connectionData_.isConnected_ = false;
 
         // Clear offset boundary data (no longer needed after trajectory connection)
         if (boundaryDetector_) {
@@ -753,6 +744,8 @@ namespace ModelTrajPlan
             generalData.trajData_          // Output: receive connected complete trajectory data
         );
 
+        generalData.processingState_.isTrajectoryConnected = success;
+        if (!success) clearConnectionData(generalData);
         return success;
     }
 
