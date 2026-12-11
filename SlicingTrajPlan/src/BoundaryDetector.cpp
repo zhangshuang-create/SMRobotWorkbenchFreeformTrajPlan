@@ -8,6 +8,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <queue>
 #include <set>
 #include <unordered_set>
 
@@ -1094,6 +1095,44 @@ bool PairOfVector3dCompare::operator()(const std::pair<Eigen::Vector3d, Eigen::V
             }
             std::sort(selected.begin(), selected.end());
             slicingnode.resize(3);
+            if (maxSliceCount > 0 && selected.size() < static_cast<size_t>(maxSliceCount) + 2) {
+                // Keep the selected corners. Allocate the remaining planes to the
+                // longest arc intervals, interpolating on the original dense rows.
+                const size_t gaps = selected.size() - 1;
+                std::vector<int> intervals(gaps, 1);
+                std::priority_queue<std::pair<double, size_t>> byPitch;
+                for (size_t g = 0; g < gaps; ++g)
+                    byPitch.emplace(arc[selected[g + 1]] - arc[selected[g]], g);
+                for (size_t n = gaps; n < static_cast<size_t>(maxSliceCount) + 1; ++n) {
+                    const size_t g = byPitch.top().second;
+                    byPitch.pop();
+                    ++intervals[g];
+                    byPitch.emplace((arc[selected[g + 1]] - arc[selected[g]]) / intervals[g], g);
+                }
+                for (size_t g = 0; g < gaps; ++g) {
+                    const size_t first = selected[g], last = selected[g + 1];
+                    for (size_t side = 0; side < 3; ++side)
+                        slicingnode[side].push_back(lines[side][first]);
+                    for (int part = 1; part < intervals[g]; ++part) {
+                        const double s = arc[first] + (arc[last] - arc[first]) * part / intervals[g];
+                        const auto hi = std::upper_bound(arc.begin() + first, arc.begin() + last + 1, s);
+                        if (hi == arc.begin() + last + 1) return false;
+                        const size_t r = static_cast<size_t>(hi - arc.begin()), l = r - 1;
+                        const double f = (s - arc[l]) / (arc[r] - arc[l]);
+                        for (size_t side = 0; side < 3; ++side) {
+                            const auto& left = lines[side][l];
+                            const auto& right = lines[side][r];
+                            LinePoint node = left;
+                            node.position = left.position + f * (right.position - left.position);
+                            node.tangent = (1.0 - f) * left.tangent + f * right.tangent;
+                            slicingnode[side].push_back(node);
+                        }
+                    }
+                }
+                for (size_t side = 0; side < 3; ++side)
+                    slicingnode[side].push_back(lines[side][selected.back()]);
+                return true;
+            }
             for (size_t i : selected)
                 for (size_t side = 0; side < 3; ++side) slicingnode[side].push_back(lines[side][i]);
             return true;

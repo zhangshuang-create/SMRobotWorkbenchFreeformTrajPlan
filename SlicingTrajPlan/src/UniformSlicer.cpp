@@ -48,6 +48,7 @@ bool UniformSlicer::performSlicing(const ModelData& modelData,
         // Clear and initialize result structure
         sliceResult = SliceResult();
         sliceResult.usedParams = params;
+        if (params.maxSliceCount < 0 || params.maxSliceCount > 100000) return false;
 
         // 鐠侊紕鐣籞閸婅偐娈戦懠鍐ㄦ纯
         double zMin = std::numeric_limits<double>::max();
@@ -101,7 +102,7 @@ bool UniformSlicer::performSlicing(const ModelData& modelData,
         }
         else if (params.mode == SlicingMode::Parallel) {
             if (upperBoundary.points.empty() || lowerBoundary.points.empty() ||
-                !std::isfinite(params.minStep) || params.minStep <= 0.0 ||
+                (params.maxSliceCount == 0 && (!std::isfinite(params.minStep) || params.minStep <= 0.0)) ||
                 !std::isfinite(zMin) || !std::isfinite(zMax)) {
                 return false;
             }
@@ -118,21 +119,13 @@ bool UniformSlicer::performSlicing(const ModelData& modelData,
             }
 
             const double height = upperMinZ - lowerMaxZ;
-            const int intervalCount = static_cast<int>(std::floor(height / params.minStep));
-            if (!std::isfinite(height) || height <= 0.0 || intervalCount <= 0) {
-                return false;
+            if (!std::isfinite(height) || height <= 0.0) return false;
+            int internalCount = params.maxSliceCount;
+            if (internalCount == 0) {
+                const double intervals = std::floor(height / params.minStep);
+                if (!std::isfinite(intervals) || intervals < 1 || intervals > 100001) return false;
+                internalCount = static_cast<int>(intervals) - 1;
             }
-
-            // The two boundary contours are consumed directly by trajectory
-            // generation. Only create the strictly internal planes here;
-            // otherwise the top/bottom boundary would be represented twice.
-            // A positive limit is an upper bound on the final internal planes,
-            // for both adaptive and parallel (uniform) slicing.  When capped,
-            // redistribute the retained planes across the original range.
-            const int uncappedInternalCount = std::max(0, intervalCount - 1);
-            const int internalCount = params.maxSliceCount > 0
-                ? std::min(uncappedInternalCount, params.maxSliceCount)
-                : uncappedInternalCount;
             slicingLocations.reserve(static_cast<size_t>(internalCount));
             for (int i = 1; i <= internalCount; ++i) {
                 const double ratio = static_cast<double>(i) /
@@ -146,6 +139,8 @@ bool UniformSlicer::performSlicing(const ModelData& modelData,
         else if (!buildSlicePlanes(slicingnode, slicingLocations)) {
             return false;
         }
+        if (params.maxSliceCount > 0 && slicingLocations.size() != static_cast<size_t>(params.maxSliceCount))
+            return false;
         // Generate internal boundary lines
         if (sliceResult.isBoundarylessFallback) {
             for (size_t index = 0; index < slicingLocations.size(); ++index) {

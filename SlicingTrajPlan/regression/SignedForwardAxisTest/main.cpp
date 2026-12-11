@@ -125,6 +125,14 @@ static void checkProjectedSprayTargets(const char* meshPath, const char* sampleP
             slices, params, &model, output, groups, boundaries, slicing, data);
     };
     coplanar_checks::require(generate(surface), "Surface trajectory failed");
+    for (const auto& point : surface) {
+        const Eigen::Matrix3d frame = point.pose.block<3,3>(0,0);
+        coplanar_checks::require(point.pose.allFinite() &&
+            (frame.transpose() * frame).isIdentity(1e-9) &&
+            std::abs(frame.determinant() - 1.0) < 1e-9 &&
+            std::abs(Eigen::Quaterniond(frame).norm() - 1.0) < 1e-9,
+            "Boundary-normal travel with surface normals must produce a valid TCP pose");
+    }
     params.normalDirectionMode = 1;
     coplanar_checks::require(generate(projected) && projected.size() == surface.size(), "Projected trajectory failed");
     std::ofstream samples;

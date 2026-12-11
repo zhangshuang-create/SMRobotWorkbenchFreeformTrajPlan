@@ -116,20 +116,29 @@ namespace ModelTrajPlan
         // Rebuild adaptive slicing nodes every run so UI-tuned epsilon and minStep parameters take effect immediately
         if (generalData.slicingData_.managedParams_.mode == SlicingMode::AA && hasBothBoundaries &&
             boundaryDetector_ && !generalData.boundaryData_.projectedContourLines_.empty()) {
+            const int count = generalData.slicingData_.managedParams_.maxSliceCount;
+            const auto& lines = generalData.boundaryData_.projectedContourLines_;
+            double step = generalData.boundaryData_.minStep_;
+            if (count > 0) {
+                if (count > 100000 || lines.size() < 3) return false;
+                double length = 0.0;
+                for (size_t i = 1; i < lines[2].size(); ++i)
+                    length += (lines[2][i].position - lines[2][i - 1].position).norm();
+                if (!std::isfinite(length) || length <= 1e-8) return false;
+                step = length / (count + 1);
+            }
             Epiphyseal adaptiveNodes;
             const bool adaptiveOk = boundaryDetector_->generateAdaptiveNodes(
                 generalData.boundaryData_.projectedContourLines_,
                 adaptiveNodes,
-                generalData.boundaryData_.epsilon_,
-                generalData.boundaryData_.minStep_);
+                generalData.boundaryData_.epsilon_, step);
 
             Epiphyseal slicingNodes;
             const bool slicingNodeOk = adaptiveOk && boundaryDetector_->buildSlicingNodes(
                 generalData.boundaryData_.projectedContourLines_,
                 adaptiveNodes,
                 slicingNodes,
-                generalData.boundaryData_.minStep_,
-                generalData.slicingData_.managedParams_.maxSliceCount);
+                step, count);
 
             if (adaptiveOk && slicingNodeOk) {
                 generalData.boundaryData_.LinePoints_ = std::move(adaptiveNodes);

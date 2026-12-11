@@ -402,7 +402,7 @@ namespace ModelTrajPlan
                 trajectoryCount = std::max(2, (longestCount + shortestCount) / 2);
             }
             trajectoryCount = std::max(2, trajectoryCount);
-            if (!boundarylessFallback && trajectoryCount % 2 != 0) {
+            if (!boundarylessFallback && sliceResult.usedParams.numTrajectories == 0 && trajectoryCount % 2 != 0) {
                 ++trajectoryCount;
             }
 
@@ -822,14 +822,10 @@ namespace ModelTrajPlan
                 } else if(pointIndex > 0) {
                     xAxis = point - layerPoints[pointIndex - 1];
                 }
-                // Projected and average normals preserve Z and project the forward
-                // reference when needed to build an orthonormal frame.
-                const bool projectForward = trajParams.forwardDirectionMode == 0 ||
-                    trajParams.normalDirectionMode == 1 || trajParams.normalDirectionMode == 2;
-                if (projectForward) {
-                    xAxis -= surfaceNormal * xAxis.dot(surfaceNormal);
-                }
-                if (projectForward && xAxis.norm() <= 1e-8) {
+                // Keep the spray normal and use the tangent component of the
+                // selected forward reference, including the lower-boundary normal.
+                xAxis -= surfaceNormal * xAxis.dot(surfaceNormal);
+                if (xAxis.norm() <= 1e-8) {
                     const Eigen::Vector3d referenceAxis =
                         std::abs(surfaceNormal.z()) < 0.9
                         ? Eigen::Vector3d::UnitZ() : Eigen::Vector3d::UnitY();
