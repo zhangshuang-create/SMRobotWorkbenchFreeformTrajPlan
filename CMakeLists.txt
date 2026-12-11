@@ -48,6 +48,10 @@ source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/SlicingTrajPlan" FILES
     ${PUBLIC_HEADERS}
 )
 
+# Rollback: configure with -DRWS_AA_COUNT_FEATURE_QUOTA=OFF and rebuild this DLL.
+# OFF restores the preceding count-mode feature ranking and per-point normals.
+option(RWS_AA_COUNT_FEATURE_QUOTA "Use feature quotas and fitted normals for AA count slicing" ON)
+target_compile_definitions(${TARGET_NAME} PRIVATE RWS_AA_COUNT_FEATURE_QUOTA=$<BOOL:${RWS_AA_COUNT_FEATURE_QUOTA}>)
 target_compile_features(${TARGET_NAME} PUBLIC cxx_std_17)
 target_compile_definitions(${TARGET_NAME}
     PRIVATE

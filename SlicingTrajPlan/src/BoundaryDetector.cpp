@@ -34,6 +34,165 @@ bool PairOfVector3dCompare::operator()(const std::pair<Eigen::Vector3d, Eigen::V
     {
         constexpr size_t kReflectionSampleCount = 600;
 
+        // ---- Scale-aware shape descriptors for adaptive slicing ----------
+        // The per-sample curvature from computeLineAttributes() is a 3-point
+        // turning angle divided by the local segment length. On densely
+        // sampled projected contours, sub-millimetre jitter turns into
+        // curvature spikes that then win every "highest curvature first"
+        // slot. Measuring the turn over an arc-length window h suppresses
+        // jitter of amplitude a to roughly a/h while keeping real bends.
+        constexpr double kStraightCurvature = 1e-3;        // same meaning as before (1/mm)
+        constexpr double kCornerTurn = 0.0872664626;       // 5 degrees
+        constexpr double kCornerConcentration = 0.7;       // turn(h/2) / turn(h) for a corner
+        constexpr double kSpacingModeMaxStepFactor = 3.0;  // count==0: largest gap = 3 * minStep
+
+        struct ScaleShape {
+            std::vector<double> arc;
+            std::vector<double> curvature; // turn over +-h divided by h
+            std::vector<double> turn;      // radians over +-h
+            std::vector<char> corner;      // concentrated turn, local maximum
+            double straightThreshold = kStraightCurvature; // raised above the jitter floor
+        };
+
+        std::vector<double> cumulativeArc(const std::vector<LinePoint>& line)
+        {
+            std::vector<double> arc(line.size(), 0.0);
+            for (size_t i = 1; i < line.size(); ++i)
+                arc[i] = arc[i - 1] + (line[i].position - line[i - 1].position).norm();
+            return arc;
+        }
+
+        Eigen::Vector3d positionAtArc(const std::vector<LinePoint>& line,
+            const std::vector<double>& arc, double s)
+        {
+            if (s <= arc.front()) return line.front().position;
+            if (s >= arc.back()) return line.back().position;
+            const size_t r = static_cast<size_t>(
+                std::upper_bound(arc.begin(), arc.end(), s) - arc.begin());
+            const size_t l = r - 1;
+            const double d = arc[r] - arc[l];
+            const double f = d > 1e-12 ? (s - arc[l]) / d : 0.0;
+            return line[l].position + f * (line[r].position - line[l].position);
+        }
+
+        double turnOverWindow(const std::vector<LinePoint>& line,
+            const std::vector<double>& arc, size_t i, double h)
+        {
+            if (arc[i] - arc.front() < 0.5 * h || arc.back() - arc[i] < 0.5 * h) return 0.0;
+            const Eigen::Vector3d a = line[i].position - positionAtArc(line, arc, arc[i] - h);
+            const Eigen::Vector3d b = positionAtArc(line, arc, arc[i] + h) - line[i].position;
+            if (a.norm() < 1e-9 || b.norm() < 1e-9) return 0.0;
+            return std::acos(std::clamp(a.normalized().dot(b.normalized()), -1.0, 1.0));
+        }
+
+        // Window: a quarter of the requested spacing, but never below three
+        // samples and never above a tenth of the line.
+        double shapeWindow(const std::vector<double>& arc, double minStep)
+        {
+            const double length = arc.empty() ? 0.0 : arc.back();
+            if (arc.size() < 3 || length <= 1e-9) return 0.0;
+            const double spacing = length / static_cast<double>(arc.size() - 1);
+            const double preferred = std::isfinite(minStep) && minStep > 0.0 ? 0.25 * minStep : 10.0 * spacing;
+            return std::max(3.0 * spacing, std::min(preferred, 0.1 * length));
+        }
+
+        ScaleShape computeScaleShape(const std::vector<LinePoint>& line, double minStep)
+        {
+            ScaleShape shape;
+            const size_t n = line.size();
+            shape.arc = cumulativeArc(line);
+            shape.curvature.assign(n, 0.0);
+            shape.turn.assign(n, 0.0);
+            shape.corner.assign(n, 0);
+            const double h = shapeWindow(shape.arc, minStep);
+            if (h <= 0.0) return shape;
+            // Robust jitter amplitude: median distance of a sample from the
+            // midpoint of its neighbours. Smooth arcs contribute ~s^2/(2R),
+            // so the median reflects sampling noise. Two window endpoints
+            // displaced by a turn the chords by ~2a/h, i.e. curvature 2a/h^2;
+            // a straight run must not be reclassified as curved by that floor.
+            if (n >= 3) {
+                std::vector<double> deviation;
+                deviation.reserve(n - 2);
+                for (size_t i = 1; i + 1 < n; ++i)
+                    deviation.push_back((line[i].position -
+                        0.5 * (line[i - 1].position + line[i + 1].position)).norm());
+                std::nth_element(deviation.begin(), deviation.begin() + deviation.size() / 2, deviation.end());
+                const double jitter = deviation[deviation.size() / 2];
+                shape.straightThreshold = std::max(kStraightCurvature, 3.0 * 2.0 * jitter / (h * h));
+            }
+            std::vector<char> candidate(n, 0);
+            for (size_t i = 0; i < n; ++i) {
+                const double full = turnOverWindow(line, shape.arc, i, h);
+                shape.turn[i] = full;
+                shape.curvature[i] = full / h;
+                if (full > kCornerTurn) {
+                    const double half = turnOverWindow(line, shape.arc, i, 0.5 * h);
+                    candidate[i] = half > kCornerConcentration * full;
+                }
+            }
+            // Non-maximum suppression inside +-h keeps one node per corner.
+            for (size_t i = 0; i < n; ++i) {
+                if (!candidate[i]) continue;
+                bool isMax = true;
+                for (size_t j = i; j-- > 0 && shape.arc[i] - shape.arc[j] <= h;)
+                    if (candidate[j] && shape.turn[j] >= shape.turn[i]) { isMax = false; break; }
+                for (size_t j = i + 1; isMax && j < n && shape.arc[j] - shape.arc[i] <= h; ++j)
+                    if (candidate[j] && shape.turn[j] > shape.turn[i]) isMax = false;
+                shape.corner[i] = isMax;
+            }
+            return shape;
+        }
+
+        bool hasPairedRows(const Epiphyseal& lines)
+        {
+            if (lines.size() < 3 || lines[2].size() < 2 || lines[0].size() != lines[2].size() ||
+                lines[1].size() != lines[2].size()) return false;
+            for (size_t i = 0; i < lines[2].size(); ++i) {
+                const Eigen::Vector3d mid = 0.5 * (lines[0][i].position + lines[1][i].position);
+                if (!((lines[2][i].position - mid).norm() < 1e-7)) return false;
+            }
+            return true;
+        }
+
+        // The quota prototype ranks original sampled features before smoothing the
+        // plane directions. Spacing mode and the rollback path use computeScaleShape.
+        ScaleShape countFeatures(const std::vector<LinePoint>& line)
+        {
+            ScaleShape shape;
+            shape.arc = cumulativeArc(line);
+            shape.corner.resize(line.size());
+            shape.turn.resize(line.size());
+            for (const auto& p : line) shape.curvature.push_back(p.curvature);
+            for (size_t i = 1; i + 1 < line.size(); ++i) {
+                const Eigen::Vector3d a = line[i].position - line[i-1].position;
+                const Eigen::Vector3d b = line[i+1].position - line[i].position;
+                if (a.norm() <= 1e-8 || b.norm() <= 1e-8) continue;
+                const double cosine = std::clamp(a.normalized().dot(b.normalized()), -1.0, 1.0);
+                shape.turn[i] = std::acos(cosine);
+                shape.corner[i] = cosine < 0.996194698; // 5 degrees
+            }
+            return shape;
+        }
+
+        Eigen::Vector3d fittedCountTangent(const std::vector<LinePoint>& center,
+            const std::vector<double>& arc, double station)
+        {
+            constexpr int samples = 81;
+            const double halfWindow = std::min(30.0, arc.back() * 0.1); // mm
+            const double lo = std::max(0.0, station - halfWindow);
+            const double hi = std::min(arc.back(), station + halfWindow);
+            // Slope of a least-squares fit to equally spaced arc samples.
+            // Centering the positions also avoids cancellation far from the origin.
+            const Eigen::Vector3d origin = positionAtArc(center, arc, station);
+            Eigen::Vector3d slope = Eigen::Vector3d::Zero();
+            for (int j = 0; j < samples; ++j) {
+                const double s = lo + (hi - lo) * j / (samples - 1);
+                slope += (j - (samples - 1) / 2) * (positionAtArc(center, arc, s) - origin);
+            }
+            return slope.normalized();
+        }
+
         std::vector<Eigen::Vector3d> resampleClosedPolyline(
             const std::vector<Eigen::Vector3d>& points, size_t count)
         {
@@ -904,28 +1063,31 @@ bool PairOfVector3dCompare::operator()(const std::pair<Eigen::Vector3d, Eigen::V
         const double min_step
     )
     {
+        return generateAdaptiveNodes(lines, Pointnode, epsilon, min_step, 0);
+    }
+
+    bool BoundaryDetector::generateAdaptiveNodes(const Epiphyseal& lines, Epiphyseal& Pointnode,
+        double epsilon, double min_step, int maxSliceCount)
+    {
+        const bool useQuota = RWS_AA_COUNT_FEATURE_QUOTA && maxSliceCount > 0 && hasPairedRows(lines);
         Pointnode.clear();
         if (lines.empty()) {
             return false;
         }
-
-        constexpr double k_threshold = 1e-3; // fixed straight-segment curvature threshold
-        constexpr double k_cornerCosThreshold = 0.996194698; // 5 degrees
 
         // Iterate over each polyline
         for (const auto& line : lines)
         {
             if (line.size() < 2) continue;
 
+            // Curvature and corners are measured over an arc-length window
+            // so that sampling jitter cannot masquerade as bends or corners.
+            const ScaleShape shape = useQuota ? countFeatures(line) : computeScaleShape(line, min_step);
+            const double k_threshold = shape.straightThreshold;
             const auto isSharpCorner = [&](size_t index) {
-                if (index == 0 || index + 1 >= line.size()) return false;
-                Eigen::Vector3d incoming = line[index].position - line[index - 1].position;
-                Eigen::Vector3d outgoing = line[index + 1].position - line[index].position;
-                if (incoming.norm() <= 1e-8 || outgoing.norm() <= 1e-8) return false;
-                incoming.normalize();
-                outgoing.normalize();
-                return incoming.dot(outgoing) < k_cornerCosThreshold;
+                return index > 0 && index + 1 < line.size() && shape.corner[index] != 0;
             };
+            const auto curvatureAt = [&](size_t index) { return shape.curvature[index]; };
 
             std::vector<LinePoint> nodes;
 
@@ -941,13 +1103,13 @@ bool PairOfVector3dCompare::operator()(const std::pair<Eigen::Vector3d, Eigen::V
                 // on long straight segments).  Otherwise the two segments are
                 // collapsed into one straight run and no cutting plane can be
                 // constructed at their junction.
-                bool isStraight = line[i].curvature < k_threshold && !isSharpCorner(i);
+                bool isStraight = curvatureAt(i) < k_threshold && !isSharpCorner(i);
 
                 size_t start = i;
 
                 // Find maximal contiguous run with same type
                 while (i < line.size() &&
-                    ((line[i].curvature < k_threshold && !isSharpCorner(i)) == isStraight))
+                    ((curvatureAt(i) < k_threshold && !isSharpCorner(i)) == isStraight))
                 {
                     ++i;
                 }
@@ -983,7 +1145,7 @@ bool PairOfVector3dCompare::operator()(const std::pair<Eigen::Vector3d, Eigen::V
 
                     while (idx < end)
                     {
-                        double k = std::max(line[idx].curvature, 1e-6);
+                        double k = std::max(curvatureAt(idx), 1e-6);
 
                         double step = std::sqrt(8.0 * epsilon / k);
 
@@ -1052,54 +1214,49 @@ bool PairOfVector3dCompare::operator()(const std::pair<Eigen::Vector3d, Eigen::V
         // Projected envelopes have exact scan-row correspondence. Preserve it:
         // independent arc-length interpolation moves selected corners and pairs
         // side points from different heights.
-        bool paired = lines[0].size() == lines[2].size() &&
-            lines[1].size() == lines[2].size() && lines[2].size() >= 2;
-        for (size_t i = 0; paired && i < lines[2].size(); ++i) {
-            paired = (lines[2][i].position - 0.5 *
-                (lines[0][i].position + lines[1][i].position)).norm() < 1e-7;
-        }
-        if (paired) {
+        if (hasPairedRows(lines)) {
             const auto& center = lines[2];
-            std::vector<double> arc(center.size(), 0.0);
-            for (size_t i = 1; i < center.size(); ++i)
-                arc[i] = arc[i - 1] + (center[i].position - center[i - 1].position).norm();
+            // Rollback with RWS_AA_COUNT_FEATURE_QUOTA=OFF: retain all feature slots
+            // and the original node tangents. Count zero always uses spacing mode.
+            const bool useQuota = RWS_AA_COUNT_FEATURE_QUOTA && maxSliceCount > 0;
+            const size_t featureLimit = useQuota ? static_cast<size_t>(maxSliceCount) * 2 / 5
+                                                 : static_cast<size_t>(maxSliceCount);
+            const ScaleShape shape = useQuota ? countFeatures(center) : computeScaleShape(center, min_step);
+            const std::vector<double>& arc = shape.arc;
             std::vector<size_t> candidates;
             for (size_t i = 1; i + 1 < center.size(); ++i) candidates.push_back(i);
-            const auto turn = [&](size_t i) {
-                const Eigen::Vector3d a = center[i].position - center[i - 1].position;
-                const Eigen::Vector3d b = center[i + 1].position - center[i].position;
-                return 1.0 - std::clamp(a.normalized().dot(b.normalized()), -1.0, 1.0);
-            };
+            const auto isCorner = [&](size_t i) { return shape.corner[i] != 0; };
             std::stable_sort(candidates.begin(), candidates.end(), [&](size_t a, size_t b) {
-                const bool ac = turn(a) > 1.0 - 0.996194698;
-                const bool bc = turn(b) > 1.0 - 0.996194698;
+                const bool ac = isCorner(a);
+                const bool bc = isCorner(b);
                 if (ac != bc) return ac;
-                if (ac && std::abs(turn(a) - turn(b)) > 1e-12) return turn(a) > turn(b);
-                return center[a].curvature > center[b].curvature;
+                if (ac && std::abs(shape.turn[a] - shape.turn[b]) > 1e-12) return shape.turn[a] > shape.turn[b];
+                return shape.curvature[a] > shape.curvature[b];
             });
             std::vector<size_t> selected{0, center.size() - 1};
             for (size_t i : candidates) {
+                if (maxSliceCount > 0 && selected.size() - 2 >= featureLimit) break;
                 bool adaptiveCandidate = false;
                 if (Pointnode.size() > 2) {
                     for (const auto& node : Pointnode[2])
                         if ((node.position - center[i].position).norm() < 1e-7) adaptiveCandidate = true;
                 }
-                if (!adaptiveCandidate && turn(i) <= 1.0 - 0.996194698) continue;
-                if (center[i].curvature < 1e-3 && turn(i) < 1.0 - 0.996194698) continue;
+                if (!adaptiveCandidate && !isCorner(i)) continue;
+                if (shape.curvature[i] < shape.straightThreshold && !isCorner(i)) continue;
                 bool separated = true;
                 for (size_t j : selected)
                     if (std::abs(arc[i] - arc[j]) < std::max(1e-6, min_step)) separated = false;
                 if (!separated) continue;
                 selected.push_back(i);
-                if (maxSliceCount > 0 && selected.size() >= static_cast<size_t>(maxSliceCount) + 2) break;
             }
             std::sort(selected.begin(), selected.end());
             slicingnode.resize(3);
+            const size_t gaps = selected.size() - 1;
+            std::vector<int> intervals(gaps, 1);
+            bool subdivide = false;
             if (maxSliceCount > 0 && selected.size() < static_cast<size_t>(maxSliceCount) + 2) {
                 // Keep the selected corners. Allocate the remaining planes to the
                 // longest arc intervals, interpolating on the original dense rows.
-                const size_t gaps = selected.size() - 1;
-                std::vector<int> intervals(gaps, 1);
                 std::priority_queue<std::pair<double, size_t>> byPitch;
                 for (size_t g = 0; g < gaps; ++g)
                     byPitch.emplace(arc[selected[g + 1]] - arc[selected[g]], g);
@@ -1109,10 +1266,25 @@ bool PairOfVector3dCompare::operator()(const std::pair<Eigen::Vector3d, Eigen::V
                     ++intervals[g];
                     byPitch.emplace((arc[selected[g + 1]] - arc[selected[g]]) / intervals[g], g);
                 }
+                subdivide = true;
+            } else if (maxSliceCount <= 0 && std::isfinite(min_step) && min_step > 0.0) {
+                // Spacing mode: curved runs and corners decide where planes go,
+                // but low-curvature stretches must still be covered. Split any
+                // gap longer than kSpacingModeMaxStepFactor * min_step evenly.
+                const double maxStep = kSpacingModeMaxStepFactor * min_step;
+                for (size_t g = 0; g < gaps; ++g) {
+                    const double gap = arc[selected[g + 1]] - arc[selected[g]];
+                    intervals[g] = std::max(1, static_cast<int>(std::ceil(gap / maxStep - 1e-9)));
+                    subdivide = subdivide || intervals[g] > 1;
+                }
+            }
+            if (subdivide) {
                 for (size_t g = 0; g < gaps; ++g) {
                     const size_t first = selected[g], last = selected[g + 1];
                     for (size_t side = 0; side < 3; ++side)
                         slicingnode[side].push_back(lines[side][first]);
+                    if (useQuota && g > 0)
+                        slicingnode[2].back().tangent = fittedCountTangent(center, arc, arc[first]);
                     for (int part = 1; part < intervals[g]; ++part) {
                         const double s = arc[first] + (arc[last] - arc[first]) * part / intervals[g];
                         const auto hi = std::upper_bound(arc.begin() + first, arc.begin() + last + 1, s);
@@ -1127,6 +1299,8 @@ bool PairOfVector3dCompare::operator()(const std::pair<Eigen::Vector3d, Eigen::V
                             node.tangent = (1.0 - f) * left.tangent + f * right.tangent;
                             slicingnode[side].push_back(node);
                         }
+                        if (useQuota)
+                            slicingnode[2].back().tangent = fittedCountTangent(center, arc, s);
                     }
                 }
                 for (size_t side = 0; side < 3; ++side)

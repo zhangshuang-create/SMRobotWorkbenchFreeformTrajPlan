@@ -35,6 +35,9 @@ namespace ModelTrajPlan
         void computeLineAttributes(Epiphyseal& lines);
         bool generateAdaptiveNodes(const Epiphyseal& lines, Epiphyseal& pointNodes,
             double epsilon = 5.0, double minimumStep = 50.0);
+        // Count-aware entry. The original overload remains available to existing callers.
+        bool generateAdaptiveNodes(const Epiphyseal& lines, Epiphyseal& pointNodes,
+            double epsilon, double minimumStep, int maximumSliceCount);
         bool buildSlicingNodes(const Epiphyseal& lines, const Epiphyseal& pointNodes,
             Epiphyseal& slicingNodes, double minimumStep = 50.0, int maximumSliceCount = 0);
         void computeOffsetBoundaries(BoundaryData& boundaryData, double upperOffset, double lowerOffset);

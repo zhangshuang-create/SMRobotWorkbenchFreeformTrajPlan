@@ -131,7 +131,7 @@ namespace ModelTrajPlan
             const bool adaptiveOk = boundaryDetector_->generateAdaptiveNodes(
                 generalData.boundaryData_.projectedContourLines_,
                 adaptiveNodes,
-                generalData.boundaryData_.epsilon_, step);
+                generalData.boundaryData_.epsilon_, step, count);
 
             Epiphyseal slicingNodes;
             const bool slicingNodeOk = adaptiveOk && boundaryDetector_->buildSlicingNodes(
